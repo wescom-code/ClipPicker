@@ -30,6 +30,7 @@ public sealed class DittoDbProvider
     public string DbPath => _dbPath;
     public int PngConversionCount { get; private set; }
     public int PngCacheHitCount { get; private set; }
+    public int CachedPngCount => _pngCache.Count;
 
     public DittoDbProvider(
         string dbPath,
@@ -411,6 +412,17 @@ public sealed class DittoDbProvider
         private readonly object _lock = new();
         private readonly Dictionary<DibCacheKey, (LinkedListNode<DibCacheKey> Node, byte[] PngBytes)> _map = new();
         private readonly LinkedList<DibCacheKey> _lru = new();
+
+        public int Count
+        {
+            get
+            {
+                lock (_lock)
+                {
+                    return _map.Count;
+                }
+            }
+        }
 
         public bool TryGet(DibCacheKey key, out byte[]? pngBytes)
         {

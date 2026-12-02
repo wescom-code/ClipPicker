@@ -24,9 +24,10 @@ public sealed class ClipboardCoordinator : IDisposable
     private System.Threading.Timer? _debounceTimer;
     private string? _activeDittoPath;
     private DittoDbProvider? _dittoProvider;
+    private DashboardSnapshot _latestSnapshot = DashboardSnapshot.Empty;
     private bool _disposed;
 
-    public event Action<int, string?>? SyncCompleted;
+    public event Action<DashboardSnapshot>? SyncCompleted;
 
     public ClipboardCoordinator(AppSettings settings, LiveClipboardWatcher liveWatcher, string? iconResourcePath = null)
     {
@@ -40,6 +41,14 @@ public sealed class ClipboardCoordinator : IDisposable
 
     public string? ActiveDittoDbPath => _activeDittoPath;
     public IgnoredItemStore IgnoredStore => _ignoredStore;
+
+    public DashboardSnapshot GetDashboardSnapshot()
+    {
+        lock (_syncStateLock)
+        {
+            return _latestSnapshot;
+        }
+    }
 
     public void UpdateSettings(AppSettings newSettings)
     {
@@ -64,12 +73,18 @@ public sealed class ClipboardCoordinator : IDisposable
             return;
         }
 
+        DashboardSnapshot snapshot;
         lock (_syncStateLock)
         {
             List<VirtualClipboardItem> merged = CollectMergedItems();
-            ProjectionResult result = _projectionEngine.Sync(merged, _settings.ToProjectionOptions(_iconResourcePath));
-            SyncCompleted?.Invoke(result.ItemCount, _activeDittoPath);
+            ProjectionOptions options = _settings.ToProjectionOptions(_iconResourcePath);
+            ProjectionResult result = _projectionEngine.Sync(merged, options);
+            ProjectionStats stats = ProjectionStatsCalculator.Calculate(options.RootPath, result.ProjectedItems);
+            snapshot = BuildSnapshot(stats);
+            _latestSnapshot = snapshot;
         }
+
+        SyncCompleted?.Invoke(snapshot);
     }
 
     public void ClearCache()
@@ -79,14 +94,28 @@ public sealed class ClipboardCoordinator : IDisposable
             return;
         }
 
+        DashboardSnapshot snapshot;
         lock (_syncStateLock)
         {
             _liveWatcher.ClearHistory();
             _dittoProvider?.ClearCache();
-            _projectionEngine.ClearAll(ProjectionOptions.GetDefaultRootPath());
-            SyncCompleted?.Invoke(0, _activeDittoPath);
+            string rootPath = ProjectionOptions.GetDefaultRootPath();
+            _projectionEngine.ClearAll(rootPath);
+            ProjectionStats stats = ProjectionStatsCalculator.Calculate(rootPath, Array.Empty<VirtualClipboardItem>());
+            snapshot = BuildSnapshot(stats);
+            _latestSnapshot = snapshot;
         }
+
+        SyncCompleted?.Invoke(snapshot);
     }
+
+    private DashboardSnapshot BuildSnapshot(ProjectionStats stats) => new(
+        Stats: stats,
+        DittoPath: _activeDittoPath,
+        CachedPngCount: _dittoProvider?.CachedPngCount ?? 0,
+        PngCacheHits: _dittoProvider?.PngCacheHitCount ?? 0,
+        IgnoredCount: _ignoredStore.Count,
+        IsPaused: _settings.IsPaused);
 
     public void RestoreIgnoredItem(string key)
     {
@@ -293,4 +322,15 @@ public sealed class ClipboardCoordinator : IDisposable
         _dittoWatcher?.Dispose();
         _rootWatcher?.Dispose();
     }
+}
+
+public sealed record DashboardSnapshot(
+    ProjectionStats Stats,
+    string? DittoPath,
+    int CachedPngCount,
+    int PngCacheHits,
+    int IgnoredCount,
+    bool IsPaused)
+{
+    public static DashboardSnapshot Empty { get; } = new(ProjectionStats.Empty, null, 0, 0, 0, false);
 }

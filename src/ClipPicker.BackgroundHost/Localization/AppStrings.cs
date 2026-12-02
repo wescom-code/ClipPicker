@@ -1,4 +1,5 @@
 using System.Globalization;
+using ClipPicker.BackgroundHost.Services;
 using ClipPicker.Core.Models;
 using ClipPicker.Shell;
 
@@ -46,27 +47,86 @@ public static class AppStrings
 
     // Tray menu
     public static string TrayStarting => IsEnglish ? "ClipPicker Starting..." : "ClipPicker 啟動中...";
-    public static string TrayStatusFormat(bool isPaused, int itemCount, bool hasDitto)
+    public static string TrayStatusFormat(DashboardSnapshot snapshot)
     {
+        string size = ProjectionStatsCalculator.FormatBytes(snapshot.Stats.RealDiskBytes);
+        int count = snapshot.Stats.TotalItems;
+        bool hasDitto = !string.IsNullOrEmpty(snapshot.DittoPath);
+
         if (IsEnglish)
         {
-            string state = isPaused ? "Paused" : "Running";
+            string state = snapshot.IsPaused ? "Paused" : "Running";
             string ditto = hasDitto ? " · Ditto" : string.Empty;
-            string unit = itemCount == 1 ? "item" : "items";
-            return $"ClipPicker {state} ({itemCount} {unit}{ditto})";
+            string unit = count == 1 ? "item" : "items";
+            return $"ClipPicker {state} · {count} {unit} ({size}{ditto})";
         }
         else
         {
-            string state = isPaused ? "已暫停" : "運行中";
+            string state = snapshot.IsPaused ? "已暫停" : "運行中";
             string ditto = hasDitto ? " · Ditto" : string.Empty;
-            return $"ClipPicker {state} ({itemCount} 筆{ditto})";
+            return $"ClipPicker {state} · {count} 筆 (實際 {size}{ditto})";
         }
     }
 
-    public static string TrayTooltip(int itemCount) =>
-        IsEnglish
-            ? $"ClipPicker ({itemCount} {(itemCount == 1 ? "item" : "items")})"
-            : $"ClipPicker ({itemCount} 筆項目)";
+    public static string TrayTooltip(DashboardSnapshot snapshot)
+    {
+        string size = ProjectionStatsCalculator.FormatBytes(snapshot.Stats.RealDiskBytes);
+        int count = snapshot.Stats.TotalItems;
+        string raw = IsEnglish
+            ? $"ClipPicker ({count} {(count == 1 ? "item" : "items")} · {size})"
+            : $"ClipPicker ({count} 筆 · {size})";
+        return raw.Length <= 63 ? raw : raw[..63];
+    }
+
+    // Dashboard cards
+    public static string DashDiskTitle => IsEnglish ? "Real Disk Used" : "實際額外佔用";
+    public static string DashDiskSub(ProjectionStats stats) => IsEnglish
+        ? $"Apparent {ProjectionStatsCalculator.FormatBytes(stats.ApparentBytes)} · Saved {ProjectionStatsCalculator.FormatBytes(stats.HardlinkSavedBytes)}"
+        : $"邏輯 {ProjectionStatsCalculator.FormatBytes(stats.ApparentBytes)} · 省 {ProjectionStatsCalculator.FormatBytes(stats.HardlinkSavedBytes)}";
+
+    public static string DashItemsTitle => IsEnglish ? "Projected Items" : "已投影項目";
+    public static string DashItemsValue(int total) => IsEnglish ? $"{total}" : $"{total} 筆";
+    public static string DashItemsSub(ProjectionStats stats)
+    {
+        var parts = new List<string>();
+        if (IsEnglish)
+        {
+            parts.Add($"F {stats.FileCount}");
+            parts.Add($"Dir {stats.FolderCount}");
+            parts.Add($"Img {stats.ImageCount}");
+            if (stats.TextCount > 0) parts.Add($"Txt {stats.TextCount}");
+        }
+        else
+        {
+            parts.Add($"檔 {stats.FileCount}");
+            parts.Add($"夾 {stats.FolderCount}");
+            parts.Add($"圖 {stats.ImageCount}");
+            if (stats.TextCount > 0) parts.Add($"文 {stats.TextCount}");
+        }
+
+        return string.Join(" · ", parts);
+    }
+
+    public static string DashCacheTitle => IsEnglish ? "DIB→PNG Cache" : "圖片轉檔快取";
+    public static string DashCacheValue(int cached) => IsEnglish ? $"{cached} cached" : $"{cached} 張";
+    public static string DashCacheSub(int hits) => IsEnglish ? $"{hits} cache hits" : $"快取命中 {hits} 次";
+
+    public static string DashSourceTitle => IsEnglish ? "Source & Status" : "來源與狀態";
+    public static string DashSourceValue(DashboardSnapshot snapshot)
+    {
+        if (snapshot.IsPaused)
+        {
+            return IsEnglish ? "Paused" : "已暫停";
+        }
+
+        bool hasDitto = !string.IsNullOrEmpty(snapshot.DittoPath);
+        return hasDitto
+            ? (IsEnglish ? "Ditto Connected" : "Ditto 已連線")
+            : (IsEnglish ? "Live Only" : "僅即時剪貼簿");
+    }
+
+    public static string DashSourceSub(int ignoredCount) =>
+        IsEnglish ? $"{ignoredCount} hidden items" : $"已隱藏 {ignoredCount} 筆";
 
     public static string TrayOpenFolder => IsEnglish ? "Open ClipPicker Folder" : "開啟 ClipPicker 資料夾";
     public static string TrayLayoutMenu => IsEnglish ? "Layout Mode" : "切換佈局模式";

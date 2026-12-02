@@ -4,6 +4,7 @@ using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
 using ClipPicker.BackgroundHost.Localization;
+using ClipPicker.BackgroundHost.Services;
 using ClipPicker.BackgroundHost.Settings;
 using ClipPicker.Core.Models;
 using ClipPicker.Core.Providers;
@@ -28,12 +29,14 @@ public partial class SettingsWindow : Window
     private readonly Action _onClearCache;
     private readonly Action<string> _onRestoreIgnored;
     private readonly Action _onClearIgnored;
+    private DashboardSnapshot _snapshot;
     private bool _isInitializing = true;
     private bool _saved;
 
     public SettingsWindow(
         AppSettings settings,
         string? activeDittoPath,
+        DashboardSnapshot snapshot,
         IgnoredItemStore ignoredStore,
         Action<AppSettings> onApply,
         Action onClearCache,
@@ -43,6 +46,7 @@ public partial class SettingsWindow : Window
         InitializeComponent();
         _settings = settings;
         _activeDittoPath = activeDittoPath;
+        _snapshot = snapshot;
         _ignoredStore = ignoredStore;
         _onApply = onApply;
         _onClearCache = onClearCache;
@@ -53,6 +57,12 @@ public partial class SettingsWindow : Window
         ApplyLocalization();
         _isInitializing = false;
         UpdateTemplatePreview();
+    }
+
+    public void UpdateDashboard(DashboardSnapshot snapshot)
+    {
+        _snapshot = snapshot;
+        RenderDashboard();
     }
 
     protected override void OnClosed(EventArgs e)
@@ -162,7 +172,28 @@ public partial class SettingsWindow : Window
         CancelBtn.Content = AppStrings.BtnCancel;
         SaveBtn.Content = AppStrings.BtnSave;
 
+        RenderDashboard();
         UpdateTemplatePreview();
+    }
+
+    private void RenderDashboard()
+    {
+        ProjectionStats stats = _snapshot.Stats;
+        DashDiskTitleText.Text = AppStrings.DashDiskTitle;
+        DashDiskValueText.Text = ProjectionStatsCalculator.FormatBytes(stats.RealDiskBytes);
+        DashDiskSubText.Text = AppStrings.DashDiskSub(stats);
+
+        DashItemsTitleText.Text = AppStrings.DashItemsTitle;
+        DashItemsValueText.Text = AppStrings.DashItemsValue(stats.TotalItems);
+        DashItemsSubText.Text = AppStrings.DashItemsSub(stats);
+
+        DashCacheTitleText.Text = AppStrings.DashCacheTitle;
+        DashCacheValueText.Text = AppStrings.DashCacheValue(_snapshot.CachedPngCount);
+        DashCacheSubText.Text = AppStrings.DashCacheSub(_snapshot.PngCacheHits);
+
+        DashSourceTitleText.Text = AppStrings.DashSourceTitle;
+        DashSourceValueText.Text = AppStrings.DashSourceValue(_snapshot);
+        DashSourceSubText.Text = AppStrings.DashSourceSub(_ignoredStore.Count);
     }
 
     private void RefreshIgnoredButtonText() =>
@@ -246,6 +277,7 @@ public partial class SettingsWindow : Window
         };
         win.ShowDialog();
         RefreshIgnoredButtonText();
+        RenderDashboard();
     }
 
     private void BrowseDitto_Click(object sender, RoutedEventArgs e)

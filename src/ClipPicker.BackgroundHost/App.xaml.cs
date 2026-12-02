@@ -34,8 +34,7 @@ public partial class App : System.Windows.Application
     private ToolStripMenuItem? _settingsItem;
     private ToolStripMenuItem? _exitItem;
     private SettingsWindow? _settingsWindow;
-    private int _lastItemCount;
-    private string? _lastDittoPath;
+    private DashboardSnapshot _lastSnapshot = DashboardSnapshot.Empty;
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -203,31 +202,32 @@ public partial class App : System.Windows.Application
 
         if (_statusMenuItem is not null)
         {
-            _statusMenuItem.Text = AppStrings.TrayStatusFormat(_settings.IsPaused, _lastItemCount, !string.IsNullOrEmpty(_lastDittoPath));
+            _statusMenuItem.Text = AppStrings.TrayStatusFormat(_lastSnapshot);
         }
 
         if (_trayIcon is not null)
         {
-            _trayIcon.Text = AppStrings.TrayTooltip(_lastItemCount);
+            _trayIcon.Text = AppStrings.TrayTooltip(_lastSnapshot);
         }
     }
 
-    private void OnSyncCompleted(int itemCount, string? dittoPath)
+    private void OnSyncCompleted(DashboardSnapshot snapshot)
     {
         Dispatcher.BeginInvoke(() =>
         {
-            _lastItemCount = itemCount;
-            _lastDittoPath = dittoPath;
+            _lastSnapshot = snapshot;
 
             if (_statusMenuItem is not null)
             {
-                _statusMenuItem.Text = AppStrings.TrayStatusFormat(_settings.IsPaused, itemCount, !string.IsNullOrEmpty(dittoPath));
+                _statusMenuItem.Text = AppStrings.TrayStatusFormat(snapshot);
             }
 
             if (_trayIcon is not null)
             {
-                _trayIcon.Text = AppStrings.TrayTooltip(itemCount);
+                _trayIcon.Text = AppStrings.TrayTooltip(snapshot);
             }
+
+            _settingsWindow?.UpdateDashboard(snapshot);
         });
     }
 
@@ -302,6 +302,7 @@ public partial class App : System.Windows.Application
         _settingsWindow = new SettingsWindow(
             _settings,
             _coordinator?.ActiveDittoDbPath,
+            _coordinator?.GetDashboardSnapshot() ?? _lastSnapshot,
             _coordinator?.IgnoredStore ?? new IgnoredItemStore(),
             ApplyAndSaveSettings,
             () => _coordinator?.ClearCache(),

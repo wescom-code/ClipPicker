@@ -342,6 +342,37 @@ public sealed class ProjectionEngineTests : IDisposable
         Assert.Single(Directory.GetFiles(Path.Combine(_projRoot, ProjectionLabels.English.ImagesSubfolder), "*[Image]_pic.png"));
     }
 
+    [Fact]
+    public void ProjectionStatsCalculator_SeparatesHardlinkSavedFromRealDiskBytes()
+    {
+        string bigSource = CreateSourceFile("big_file.bin", new string('A', 4096));
+        byte[] pngBytes = [0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4];
+
+        var items = new List<VirtualClipboardItem>
+        {
+            new("f-1", ClipboardItemKind.File, ClipboardSource.LiveClipboard, DateTimeOffset.Now, "big_file.bin", bigSource, SizeBytes: 4096, BatchId: "b1"),
+            new("img-1", ClipboardItemKind.Image, ClipboardSource.Ditto, DateTimeOffset.Now.AddMinutes(-1), "shot.png", BinaryPayload: pngBytes, SizeBytes: pngBytes.Length, BatchId: "b2")
+        };
+
+        var engine = new ProjectionEngine();
+        ProjectionResult result = engine.Sync(items, new ProjectionOptions
+        {
+            RootPath = _projRoot,
+            LayoutMode = ProjectionLayoutMode.Flat,
+            FileMode = FileProjectionMode.SmartHardlinkOrShortcut
+        });
+
+        ProjectionStats stats = ProjectionStatsCalculator.Calculate(_projRoot, result.ProjectedItems);
+
+        Assert.Equal(2, stats.TotalItems);
+        Assert.Equal(1, stats.FileCount);
+        Assert.Equal(1, stats.ImageCount);
+        Assert.Equal(4096 + pngBytes.Length, stats.ApparentBytes);
+        Assert.Equal(4096, stats.HardlinkSavedBytes);
+        Assert.Equal(pngBytes.Length, stats.RealDiskBytes);
+        Assert.Equal("1.5 KB", ProjectionStatsCalculator.FormatBytes(1536));
+    }
+
     private string CreateSourceFile(string name, string content)
     {
         string path = Path.Combine(_sourceDir, name);

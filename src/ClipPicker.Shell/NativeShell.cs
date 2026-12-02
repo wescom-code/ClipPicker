@@ -19,6 +19,59 @@ internal static class NativeShell
     [return: MarshalAs(UnmanagedType.Bool)]
     internal static extern bool CreateHardLinkW(string lpFileName, string lpExistingFileName, nint lpSecurityAttributes);
 
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    private static extern nint CreateFileW(
+        string lpFileName,
+        uint dwDesiredAccess,
+        uint dwShareMode,
+        nint lpSecurityAttributes,
+        uint dwCreationDisposition,
+        uint dwFlagsAndAttributes,
+        nint hTemplateFile);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetFileInformationByHandle(nint hFile, out ByHandleFileInformation lpFileInformation);
+
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CloseHandle(nint hObject);
+
+    internal static uint GetNtfsLinkCount(string filePath)
+    {
+        nint handle = CreateFileW(filePath, 0, 7, nint.Zero, 3, 0x02000000, nint.Zero);
+        if (handle == new nint(-1))
+        {
+            return 1;
+        }
+
+        try
+        {
+            return GetFileInformationByHandle(handle, out ByHandleFileInformation info)
+                ? Math.Max(1u, info.NumberOfLinks)
+                : 1u;
+        }
+        finally
+        {
+            CloseHandle(handle);
+        }
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct ByHandleFileInformation
+    {
+        public uint FileAttributes;
+        public FILETIME CreationTime;
+        public FILETIME LastAccessTime;
+        public FILETIME LastWriteTime;
+        public uint VolumeSerialNumber;
+        public uint FileSizeHigh;
+        public uint FileSizeLow;
+        public uint NumberOfLinks;
+        public uint FileIndexHigh;
+        public uint FileIndexLow;
+    }
+
     internal static void NotifyDirectoryUpdated(string directoryPath)
     {
         nint pathPtr = Marshal.StringToHGlobalUni(directoryPath);

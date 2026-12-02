@@ -209,7 +209,10 @@ public sealed partial class ProjectionEngine
                 }
             }
 
-            return new ProjectionResult(desiredEntries.Count, changed);
+            return new ProjectionResult(
+                desiredEntries.Count,
+                changed,
+                desiredEntries.Select(e => e.Item).ToList());
         }
     }
 
@@ -730,4 +733,7 @@ public sealed partial class ProjectionEngine
 
 public sealed record ManifestEntry(string Signature, string IgnoreKey, string DisplayName, ClipboardItemKind Kind);
 
-public sealed record ProjectionResult(int ItemCount, bool Changed);
+public sealed record ProjectionResult(
+    int ItemCount,
+    bool Changed,
+    IReadOnlyList<VirtualClipboardItem>? ProjectedItems = null);
