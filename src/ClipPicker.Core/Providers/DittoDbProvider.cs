@@ -50,7 +50,9 @@ public sealed class DittoDbProvider
 
     public void ClearCache() => _pngCache.Clear();
 
-    public IReadOnlyList<VirtualClipboardItem> QueryRecentItems(DittoQueryOptions? options = null)
+    public IReadOnlyList<VirtualClipboardItem> QueryRecentItems(
+        DittoQueryOptions? options = null,
+        Func<VirtualClipboardItem, bool>? acceptItem = null)
     {
         options ??= new DittoQueryOptions();
         if (!File.Exists(_dbPath))
@@ -64,10 +66,13 @@ public sealed class DittoDbProvider
             return Array.Empty<VirtualClipboardItem>();
         }
 
-        return ExecuteWithBusyRetry(() => ReadInternal(options, formats));
+        return ExecuteWithBusyRetry(() => ReadInternal(options, formats, acceptItem));
     }
 
-    private List<VirtualClipboardItem> ReadInternal(DittoQueryOptions options, List<string> requestedFormats)
+    private List<VirtualClipboardItem> ReadInternal(
+        DittoQueryOptions options,
+        List<string> requestedFormats,
+        Func<VirtualClipboardItem, bool>? acceptItem)
     {
         // Note: Explicitly omit Cache=Shared because SQLite discourages shared-cache mode with WAL databases.
         var connString = new SqliteConnectionStringBuilder
@@ -81,7 +86,6 @@ public sealed class DittoDbProvider
 
         bool hasDontAutoDelete = HasMainColumn(connection, "lDontAutoDelete");
         string pinnedSelect = hasDontAutoDelete ? "m.lDontAutoDelete" : "0 AS lDontAutoDelete";
-
         string formatPlaceholders = string.Join(", ", requestedFormats.Select((_, i) => $"@fmt{i}"));
 
         // Fetch the newest N distinct clip IDs that have at least one matching format, then load all matching rows for those clips.
@@ -92,7 +96,7 @@ public sealed class DittoDbProvider
                 INNER JOIN Data d ON d.lParentID = m.lID
                 WHERE d.strClipBoardFormat IN ({formatPlaceholders})
                 ORDER BY m.lDate DESC, m.lID DESC
-                LIMIT @limit
+                LIMIT @limit OFFSET @offset
             )
             SELECT rc.lID, rc.lDate, rc.mText, rc.lDontAutoDelete, d.strClipBoardFormat, d.ooData
             FROM RecentClips rc
@@ -101,9 +105,64 @@ public sealed class DittoDbProvider
             ORDER BY rc.lDate DESC, rc.lID DESC;
             """;
 
+        int targetCount = Math.Max(1, options.MaxClips);
+        var items = new List<VirtualClipboardItem>();
+        var clipBuffer = new List<VirtualClipboardItem>();
+        int offset = 0;
+        const int maxPages = 10;
+
+        for (int page = 0; page < maxPages && items.Count < targetCount; page++)
+        {
+            int pageSize = page == 0
+                ? targetCount
+                : Math.Clamp((targetCount - items.Count) * 2, 20, 100);
+
+            var (clips, clipOrder) = ReadPage(connection, sql, requestedFormats, pageSize, offset);
+            if (clipOrder.Count == 0)
+            {
+                break;
+            }
+
+            foreach (long clipId in clipOrder)
+            {
+                clipBuffer.Clear();
+                ExtractItemsFromClip(clips[clipId], options, clipBuffer);
+                foreach (VirtualClipboardItem candidate in clipBuffer)
+                {
+                    if (acceptItem is null || acceptItem(candidate))
+                    {
+                        items.Add(candidate);
+                    }
+                }
+
+                if (items.Count >= targetCount)
+                {
+                    break;
+                }
+            }
+
+            if (clipOrder.Count < pageSize)
+            {
+                break;
+            }
+
+            offset += clipOrder.Count;
+        }
+
+        return items;
+    }
+
+    private static (Dictionary<long, ClipGroup> Clips, List<long> ClipOrder) ReadPage(
+        SqliteConnection connection,
+        string sql,
+        List<string> requestedFormats,
+        int limit,
+        int offset)
+    {
         using var command = connection.CreateCommand();
         command.CommandText = sql;
-        command.Parameters.AddWithValue("@limit", Math.Max(1, options.MaxClips));
+        command.Parameters.AddWithValue("@limit", limit);
+        command.Parameters.AddWithValue("@offset", offset);
         for (int i = 0; i < requestedFormats.Count; i++)
         {
             command.Parameters.AddWithValue($"@fmt{i}", requestedFormats[i]);
@@ -135,14 +194,7 @@ public sealed class DittoDbProvider
             group.Formats[format] = payload;
         }
 
-        var items = new List<VirtualClipboardItem>();
-        foreach (long clipId in clipOrder)
-        {
-            ClipGroup group = clips[clipId];
-            ExtractItemsFromClip(group, options, items);
-        }
-
-        return items;
+        return (clips, clipOrder);
     }
 
     private void ExtractItemsFromClip(ClipGroup group, DittoQueryOptions options, List<VirtualClipboardItem> output)

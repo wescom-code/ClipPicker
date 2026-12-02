@@ -123,6 +123,43 @@ public sealed class DittoDbProviderTests : IDisposable
         Assert.Equal(4, provider.PngConversionCount);
     }
 
+    [Fact]
+    public void QueryRecentItems_BackfillsPastDeletedDuplicatesAndIgnoredClips()
+    {
+        string f1 = Path.Combine(_tempDir, "f1.txt");
+        string f2 = Path.Combine(_tempDir, "f2.txt");
+        string f3 = Path.Combine(_tempDir, "f3.txt");
+        string ignoredFile = Path.Combine(_tempDir, "ignored.txt");
+        string deletedFile = Path.Combine(_tempDir, "gone.txt");
+        File.WriteAllText(f1, "1");
+        File.WriteAllText(f2, "2");
+        File.WriteAllText(f3, "3");
+        File.WriteAllText(ignoredFile, "x");
+
+        using (var conn = new SqliteConnection($"Data Source={_dbPath};"))
+        {
+            conn.Open();
+            // Insert newest clips containing deleted, ignored, and duplicate entries before older valid files.
+            InsertClip(conn, 1700000400, f1, false, "CF_HDROP", HdropParserTests.BuildDropFiles([f1], wide: true));
+            InsertClip(conn, 1700000410, f2, false, "CF_HDROP", HdropParserTests.BuildDropFiles([f2], wide: true));
+            InsertClip(conn, 1700000420, f3, false, "CF_HDROP", HdropParserTests.BuildDropFiles([f3], wide: true));
+            InsertClip(conn, 1700000430, ignoredFile, false, "CF_HDROP", HdropParserTests.BuildDropFiles([ignoredFile], wide: true));
+            InsertClip(conn, 1700000440, deletedFile, false, "CF_HDROP", HdropParserTests.BuildDropFiles([deletedFile], wide: true));
+            InsertClip(conn, 1700000450, f3, false, "CF_HDROP", HdropParserTests.BuildDropFiles([f3], wide: true)); // duplicate of f3
+        }
+
+        var provider = new DittoDbProvider(_dbPath);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var results = provider.QueryRecentItems(
+            new DittoQueryOptions(MaxClips: 3, IncludeFiles: true, IncludeFolders: false, IncludeImages: false),
+            acceptItem: item =>
+                !string.Equals(item.SourceFilePath, ignoredFile, StringComparison.OrdinalIgnoreCase) &&
+                seen.Add(item.SourceFilePath!));
+
+        Assert.Equal(3, results.Count);
+        Assert.Equal([f3, f2, f1], results.Select(r => r.SourceFilePath).ToArray());
+    }
+
     private void CreateSampleDittoDb()
     {
         using var conn = new SqliteConnection($"Data Source={_dbPath};");

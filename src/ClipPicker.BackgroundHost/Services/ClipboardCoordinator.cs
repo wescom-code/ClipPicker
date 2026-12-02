@@ -228,27 +228,23 @@ public sealed class ClipboardCoordinator : IDisposable
             }
         }
 
-        // 2. Ditto historical items
-        if (_settings.UseDittoHistory && _dittoProvider is not null)
+        // 2. Ditto historical items (backfills past deleted, duplicate, or ignored clips until MaxProjectedItems is reached)
+        int neededFromDitto = Math.Max(0, _settings.MaxProjectedItems - merged.Count);
+        if (_settings.UseDittoHistory && _dittoProvider is not null && neededFromDitto > 0)
         {
             try
             {
-                int queryLimit = _settings.MaxProjectedItems + Math.Min(_ignoredStore.Count, 50);
-                var dittoItems = _dittoProvider.QueryRecentItems(new DittoQueryOptions(
-                    MaxClips: queryLimit,
-                    IncludeFiles: _settings.IncludeFiles,
-                    IncludeFolders: _settings.IncludeFolders,
-                    IncludeImages: _settings.IncludeImages,
-                    IncludeText: _settings.IncludeText,
-                    ValidateFileExists: true));
+                var dittoItems = _dittoProvider.QueryRecentItems(
+                    new DittoQueryOptions(
+                        MaxClips: neededFromDitto,
+                        IncludeFiles: _settings.IncludeFiles,
+                        IncludeFolders: _settings.IncludeFolders,
+                        IncludeImages: _settings.IncludeImages,
+                        IncludeText: _settings.IncludeText,
+                        ValidateFileExists: true),
+                    acceptItem: item => !_ignoredStore.IsIgnored(item) && TryTrackUnique(item, projectionRoot, seenFiles, seenPayloads));
 
-                foreach (VirtualClipboardItem item in dittoItems)
-                {
-                    if (!_ignoredStore.IsIgnored(item) && TryTrackUnique(item, projectionRoot, seenFiles, seenPayloads))
-                    {
-                        merged.Add(item);
-                    }
-                }
+                merged.AddRange(dittoItems);
             }
             catch
             {
