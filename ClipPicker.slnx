@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/ClipPicker.BackgroundHost/ClipPicker.BackgroundHost.csproj" />
+    <Project Path="src/ClipPicker.Core/ClipPicker.Core.csproj" />
+    <Project Path="src/ClipPicker.Shell/ClipPicker.Shell.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/ClipPicker.Core.Tests/ClipPicker.Core.Tests.csproj" />
+    <Project Path="tests/ClipPicker.Shell.Tests/ClipPicker.Shell.Tests.csproj" />
+  </Folder>
+</Solution>

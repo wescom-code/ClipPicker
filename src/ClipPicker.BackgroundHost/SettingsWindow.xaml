@@ -1,0 +1,162 @@
+<Window x:Class="ClipPicker.BackgroundHost.SettingsWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        Title="ClipPicker Settings"
+        Width="580"
+        Height="730"
+        WindowStartupLocation="CenterScreen"
+        ResizeMode="NoResize"
+        Icon="pack://application:,,,/Assets/clippicker.ico"
+        Background="#F6F7F9">
+    <Grid Margin="20">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <ScrollViewer VerticalScrollBarVisibility="Auto">
+            <StackPanel>
+                <TextBlock x:Name="HeaderText"
+                           FontSize="18"
+                           FontWeight="SemiBold"
+                           Margin="0,0,0,14" />
+
+                <!-- Language & Navigation Pane Name -->
+                <GroupBox x:Name="LanguageNavGroup" Padding="10" Margin="0,0,0,10" Background="White">
+                    <StackPanel>
+                        <Grid Margin="0,0,0,8">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+                            <TextBlock x:Name="LanguageLabel" VerticalAlignment="Center" Margin="0,0,10,0" />
+                            <ComboBox x:Name="LanguageCombo" Grid.Column="1" SelectionChanged="LanguageCombo_SelectionChanged">
+                                <ComboBoxItem x:Name="LangAutoItem" />
+                                <ComboBoxItem x:Name="LangZhTwItem" />
+                                <ComboBoxItem x:Name="LangEnUsItem" />
+                            </ComboBox>
+                        </Grid>
+                        <TextBlock x:Name="NavPaneNameLabel" Margin="0,0,0,4" />
+                        <TextBox x:Name="NavPaneNameBox" Padding="5,4" />
+                        <TextBlock x:Name="NavPaneNameHint" FontSize="11" Foreground="#666" TextWrapping="Wrap" Margin="0,4,0,0" />
+                    </StackPanel>
+                </GroupBox>
+
+                <!-- Layout Mode -->
+                <GroupBox x:Name="LayoutGroup" Padding="10" Margin="0,0,0,10" Background="White">
+                    <StackPanel>
+                        <RadioButton x:Name="LayoutFlatRadio" Margin="0,2,0,4" />
+                        <RadioButton x:Name="LayoutCategorizedRadio" Margin="0,2,0,4" />
+                        <RadioButton x:Name="LayoutPicturesRadio" Margin="0,2,0,2" />
+                    </StackPanel>
+                </GroupBox>
+
+                <!-- File Name Template -->
+                <GroupBox x:Name="FileNameGroup" Padding="10" Margin="0,0,0,10" Background="White">
+                    <StackPanel>
+                        <ComboBox x:Name="TemplatePresetCombo"
+                                  SelectionChanged="TemplatePresetCombo_SelectionChanged"
+                                  Margin="0,0,0,6">
+                            <ComboBoxItem x:Name="PresetDefaultItem" />
+                            <ComboBoxItem x:Name="PresetWithDateItem" />
+                            <ComboBoxItem x:Name="PresetMinimalItem" />
+                            <ComboBoxItem x:Name="PresetDateFirstItem" />
+                            <ComboBoxItem x:Name="PresetCustomItem" />
+                        </ComboBox>
+                        <TextBox x:Name="FileNameTemplateBox"
+                                 Padding="5,4"
+                                 TextChanged="FileNameTemplateBox_TextChanged" />
+                        <TextBlock x:Name="TemplateTokensHint"
+                                   FontSize="11"
+                                   Foreground="#666"
+                                   TextWrapping="Wrap"
+                                   Margin="0,4,0,4" />
+                        <TextBlock x:Name="TemplatePreviewText"
+                                   FontSize="12"
+                                   FontWeight="SemiBold"
+                                   Foreground="#005A9E"
+                                   TextWrapping="Wrap" />
+                        <TextBlock x:Name="TemplateSortHintText"
+                                   FontSize="11"
+                                   Foreground="#B25000"
+                                   TextWrapping="Wrap"
+                                   Visibility="Collapsed"
+                                   Margin="0,2,0,0" />
+                    </StackPanel>
+                </GroupBox>
+
+                <!-- File Projection Mode -->
+                <GroupBox x:Name="FileModeGroup" Padding="10" Margin="0,0,0,10" Background="White">
+                    <StackPanel>
+                        <ComboBox x:Name="FileModeCombo" SelectedIndex="0" Margin="0,0,0,4">
+                            <ComboBoxItem x:Name="FileModeSmartItem" />
+                            <ComboBoxItem x:Name="FileModeShortcutItem" />
+                            <ComboBoxItem x:Name="FileModeCopyItem" />
+                        </ComboBox>
+                    </StackPanel>
+                </GroupBox>
+
+                <!-- Content Filters -->
+                <GroupBox x:Name="ContentGroup" Padding="10" Margin="0,0,0,10" Background="White">
+                    <StackPanel>
+                        <CheckBox x:Name="IncludeFilesCheck" Margin="0,2" />
+                        <CheckBox x:Name="IncludeFoldersCheck" Margin="0,2" />
+                        <CheckBox x:Name="IncludeImagesCheck" Margin="0,2" />
+                        <CheckBox x:Name="IncludeTextCheck" Margin="0,2,0,8" />
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="MaxItemsLabel" VerticalAlignment="Center" Margin="0,0,8,0" />
+                            <TextBox x:Name="MaxItemsBox" Width="70" Padding="4,2" />
+                        </StackPanel>
+                    </StackPanel>
+                </GroupBox>
+
+                <!-- Ditto Integration -->
+                <GroupBox x:Name="DittoGroup" Padding="10" Margin="0,0,0,10" Background="White">
+                    <StackPanel>
+                        <CheckBox x:Name="UseDittoCheck" Margin="0,0,0,6" />
+                        <TextBlock x:Name="DittoStatusText"
+                                   Foreground="#555"
+                                   FontSize="12"
+                                   TextWrapping="Wrap"
+                                   Margin="0,0,0,6" />
+                        <Grid>
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+                            <TextBox x:Name="CustomDittoPathBox" Grid.Column="0" Padding="4,3" />
+                            <Button x:Name="BrowseDittoBtn"
+                                    Grid.Column="1"
+                                    Margin="6,0,0,0"
+                                    Padding="10,3"
+                                    Click="BrowseDitto_Click" />
+                        </Grid>
+                    </StackPanel>
+                </GroupBox>
+
+                <!-- Shell & Privacy -->
+                <GroupBox x:Name="IntegrationGroup" Padding="10" Margin="0,0,0,10" Background="White">
+                    <StackPanel>
+                        <CheckBox x:Name="PinNavPaneCheck" Margin="0,2" />
+                        <CheckBox x:Name="UnpinOnExitCheck" Margin="0,2" />
+                        <CheckBox x:Name="IgnoreOnDeleteCheck" Margin="0,2" />
+                        <CheckBox x:Name="RunAtStartupCheck" Margin="0,2" />
+                        <CheckBox x:Name="PausedCheck" Margin="0,2,0,6" />
+                        <StackPanel Orientation="Horizontal" Margin="0,0,0,6">
+                            <Button x:Name="ManageIgnoredBtn" Padding="10,3" Click="ManageIgnored_Click" />
+                        </StackPanel>
+                        <TextBlock x:Name="ExcludedProcessesLabel" FontSize="12" Foreground="#555" TextWrapping="Wrap" />
+                        <TextBox x:Name="ExcludedProcessesBox" Margin="0,4,0,0" Padding="4,3" />
+                    </StackPanel>
+                </GroupBox>
+            </StackPanel>
+        </ScrollViewer>
+
+        <StackPanel Grid.Row="1" Orientation="Horizontal" HorizontalAlignment="Right" Margin="0,12,0,0">
+            <Button x:Name="ClearCacheBtn" Padding="12,6" Margin="0,0,8,0" Click="ClearCache_Click" />
+            <Button x:Name="OpenFolderBtn" Padding="12,6" Margin="0,0,8,0" Click="OpenRootFolder_Click" />
+            <Button x:Name="CancelBtn" Padding="14,6" Margin="0,0,8,0" Click="Cancel_Click" />
+            <Button x:Name="SaveBtn" Padding="16,6" IsDefault="True" Click="Save_Click" />
+        </StackPanel>
+    </Grid>
+</Window>
