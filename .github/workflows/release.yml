@@ -1,0 +1,195 @@
+name: Build and Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: 'Release tag (e.g. v1.0.0 or v1.0.0-beta.1)'
+        required: true
+        type: string
+      release_title:
+        description: 'Release title (optional, defaults to ClipPicker <tag>)'
+        required: false
+        type: string
+      prerelease:
+        description: 'Mark as pre-release'
+        required: false
+        default: false
+        type: boolean
+      draft:
+        description: 'Create as draft release'
+        required: false
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build, Test & Release (Windows x64)
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Resolve release version and flags
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag_name }}".Trim()
+            $title = "${{ inputs.release_title }}".Trim()
+            $isPrerelease = "${{ inputs.prerelease }}" -eq "true"
+            $isDraft = "${{ inputs.draft }}" -eq "true"
+          } else {
+            $tag = "${{ github.ref_name }}".Trim()
+            $title = ""
+            $isPrerelease = $tag -match '-'
+            $isDraft = $false
+          }
+
+          if ([string]::IsNullOrWhiteSpace($tag)) {
+            throw "Release tag cannot be empty."
+          }
+
+          if ([string]::IsNullOrWhiteSpace($title)) {
+            $title = "ClipPicker $tag"
+          }
+
+          $cleanVersion = $tag -replace '^[vV]', ''
+          $pkgVersion = if ($cleanVersion -match '^\d+\.\d+\.\d+') { $cleanVersion } else { "1.0.0" }
+          $numericBase = ($pkgVersion -split '-')[0]
+          $asmVersion = if ($numericBase -match '^\d+\.\d+\.\d+$') {
+            "$numericBase.0"
+          } elseif ($numericBase -match '^\d+\.\d+\.\d+\.\d+$') {
+            $numericBase
+          } else {
+            "1.0.0.0"
+          }
+
+          "RELEASE_TAG=$tag" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "RELEASE_TITLE=$title" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "IS_PRERELEASE=$isPrerelease" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "IS_DRAFT=$isDraft" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "PKG_VERSION=$pkgVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+          "ASM_VERSION=$asmVersion" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+          Write-Host "Tag: $tag | Title: $title | PkgVersion: $pkgVersion | AsmVersion: $asmVersion | Prerelease: $isPrerelease | Draft: $isDraft"
+
+      - name: Restore dependencies
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          dotnet restore src/ClipPicker.BackgroundHost/ClipPicker.BackgroundHost.csproj
+          dotnet restore tests/ClipPicker.Core.Tests/ClipPicker.Core.Tests.csproj
+          dotnet restore tests/ClipPicker.Shell.Tests/ClipPicker.Shell.Tests.csproj
+
+      - name: Run ClipPicker.Core tests
+        shell: pwsh
+        run: dotnet test tests/ClipPicker.Core.Tests/ClipPicker.Core.Tests.csproj -c Release --no-restore
+
+      - name: Run ClipPicker.Shell tests
+        shell: pwsh
+        run: dotnet test tests/ClipPicker.Shell.Tests/ClipPicker.Shell.Tests.csproj -c Release --no-restore
+
+      - name: Publish standalone (self-contained single-file)
+        shell: pwsh
+        run: |
+          dotnet publish src/ClipPicker.BackgroundHost/ClipPicker.BackgroundHost.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -p:Version="$env:PKG_VERSION" `
+            -p:AssemblyVersion="$env:ASM_VERSION" `
+            -p:FileVersion="$env:ASM_VERSION" `
+            -o publish/standalone
+
+      - name: Publish framework-dependent (.NET 8 Desktop Runtime required)
+        shell: pwsh
+        run: |
+          dotnet publish src/ClipPicker.BackgroundHost/ClipPicker.BackgroundHost.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained false `
+            -p:DebugType=none `
+            -p:DebugSymbols=false `
+            -p:Version="$env:PKG_VERSION" `
+            -p:AssemblyVersion="$env:ASM_VERSION" `
+            -p:FileVersion="$env:ASM_VERSION" `
+            -o publish/framework-dependent
+
+      - name: Package release archives and checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Path dist -Force | Out-Null
+
+          Copy-Item README.md, README_zh.md -Destination publish/standalone/
+          Copy-Item README.md, README_zh.md -Destination publish/framework-dependent/
+
+          $standaloneZip = "dist/ClipPicker-$($env:RELEASE_TAG)-win-x64-standalone.zip"
+          $frameworkZip = "dist/ClipPicker-$($env:RELEASE_TAG)-win-x64-framework-dependent.zip"
+
+          Compress-Archive -Path publish/standalone/* -DestinationPath $standaloneZip -Force
+          Compress-Archive -Path publish/framework-dependent/* -DestinationPath $frameworkZip -Force
+
+          Get-ChildItem dist/*.zip | ForEach-Object {
+            $hash = (Get-FileHash -Path $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            "$hash  $($_.Name)"
+          } | Out-File -FilePath dist/SHA256SUMS.txt -Encoding utf8
+
+          Get-ChildItem dist
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClipPicker-${{ env.RELEASE_TAG }}-win-x64
+          path: dist/*
+          retention-days: 14
+
+      - name: Create or update GitHub Release
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          $assets = @(Get-ChildItem dist\* | ForEach-Object { $_.FullName })
+
+          $prevPref = $ErrorActionPreference
+          $ErrorActionPreference = 'Continue'
+          gh release view $tag *>$null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = $prevPref
+
+          $PSNativeCommandUseErrorActionPreference = $true
+          if ($releaseExists) {
+            Write-Host "Release $tag already exists. Uploading assets with --clobber..."
+            gh release upload $tag @assets --clobber
+          } else {
+            $ghArgs = @(
+              "release", "create", $tag
+            ) + $assets + @(
+              "--target", "${{ github.sha }}",
+              "--title", $env:RELEASE_TITLE,
+              "--generate-notes"
+            )
+            if ($env:IS_PRERELEASE -eq "True") {
+              $ghArgs += "--prerelease"
+            }
+            if ($env:IS_DRAFT -eq "True") {
+              $ghArgs += "--draft"
+            }
+            & gh @ghArgs
+          }
