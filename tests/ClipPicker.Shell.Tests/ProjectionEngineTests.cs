@@ -93,7 +93,7 @@ public sealed class ProjectionEngineTests : IDisposable
     [Fact]
     public void FormatProjectedFileName_SupportsCustomTemplatesAndCleansEmptyTokens()
     {
-        var ts = new DateTimeOffset(2026, 12, 2, 9, 30, 15, TimeSpan.FromHours(8));
+        var ts = new DateTimeOffset(new DateTime(2026, 12, 2, 9, 30, 15, DateTimeKind.Local));
         var item0 = new VirtualClipboardItem("1", ClipboardItemKind.File, ClipboardSource.LiveClipboard, ts, "合約.pdf", @"C:\合約.pdf");
         var item1 = new VirtualClipboardItem("2", ClipboardItemKind.Image, ClipboardSource.Ditto, ts, "截圖.png", BinaryPayload: [1]);
 
