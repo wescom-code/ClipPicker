@@ -24,6 +24,11 @@ public sealed class ClipboardCoordinator : IDisposable
     private System.Threading.Timer? _debounceTimer;
     private string? _activeDittoPath;
     private DittoDbProvider? _dittoProvider;
+    private (long MaxId, long ClipCount, long MaxDate) _lastDittoState;
+    private bool _hasCompletedInitialSync;
+    private bool _diskStatsDirty = true;
+    private IReadOnlyList<VirtualClipboardItem> _lastProjectedItems = Array.Empty<VirtualClipboardItem>();
+    private string _lastProjectionRoot = ProjectionOptions.GetDefaultRootPath();
     private DashboardSnapshot _latestSnapshot = DashboardSnapshot.Empty;
     private bool _disposed;
 
@@ -53,6 +58,11 @@ public sealed class ClipboardCoordinator : IDisposable
     public void UpdateSettings(AppSettings newSettings)
     {
         _settings = newSettings;
+        lock (_syncStateLock)
+        {
+            _hasCompletedInitialSync = false;
+            _diskStatsDirty = true;
+        }
         ConfigureLiveFilters();
         ConfigureDittoWatcher();
         ScheduleSync(delayMs: 20);
@@ -79,12 +89,47 @@ public sealed class ClipboardCoordinator : IDisposable
             List<VirtualClipboardItem> merged = CollectMergedItems();
             ProjectionOptions options = _settings.ToProjectionOptions(_iconResourcePath);
             ProjectionResult result = _projectionEngine.Sync(merged, options);
-            ProjectionStats stats = ProjectionStatsCalculator.Calculate(options.RootPath, result.ProjectedItems);
+
+            IReadOnlyList<VirtualClipboardItem> projectedItems = result.ProjectedItems ?? Array.Empty<VirtualClipboardItem>();
+            _lastProjectedItems = projectedItems;
+            _lastProjectionRoot = options.RootPath;
+            if (result.Changed || !_hasCompletedInitialSync)
+            {
+                _diskStatsDirty = true;
+            }
+
+            // Defer expensive NTFS link-count scanning until menu or settings UI actually displays disk usage.
+            ProjectionStats stats = ProjectionStatsCalculator.WithItemCounts(projectedItems, _latestSnapshot.Stats);
+            _hasCompletedInitialSync = true;
             snapshot = BuildSnapshot(stats);
             _latestSnapshot = snapshot;
         }
 
         SyncCompleted?.Invoke(snapshot);
+    }
+
+    /// <summary>
+    /// Computes accurate NTFS disk usage on demand only when projected files changed since the last scan.
+    /// </summary>
+    public DashboardSnapshot RefreshDiskStatsIfNeeded()
+    {
+        if (_disposed)
+        {
+            return _latestSnapshot;
+        }
+
+        lock (_syncStateLock)
+        {
+            if (!_diskStatsDirty)
+            {
+                return _latestSnapshot;
+            }
+
+            ProjectionStats stats = ProjectionStatsCalculator.Calculate(_lastProjectionRoot, _lastProjectedItems);
+            _latestSnapshot = BuildSnapshot(stats);
+            _diskStatsDirty = false;
+            return _latestSnapshot;
+        }
     }
 
     public void ClearCache()
@@ -101,8 +146,10 @@ public sealed class ClipboardCoordinator : IDisposable
             _dittoProvider?.ClearCache();
             string rootPath = ProjectionOptions.GetDefaultRootPath();
             _projectionEngine.ClearAll(rootPath);
-            ProjectionStats stats = ProjectionStatsCalculator.Calculate(rootPath, Array.Empty<VirtualClipboardItem>());
-            snapshot = BuildSnapshot(stats);
+            _lastProjectedItems = Array.Empty<VirtualClipboardItem>();
+            _lastProjectionRoot = rootPath;
+            _diskStatsDirty = false;
+            snapshot = BuildSnapshot(ProjectionStats.Empty);
             _latestSnapshot = snapshot;
         }
 
@@ -177,8 +224,35 @@ public sealed class ClipboardCoordinator : IDisposable
             NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.Size | NotifyFilters.FileName,
             EnableRaisingEvents = true
         };
-        _dittoWatcher.Changed += (_, _) => ScheduleSync(delayMs: 250);
-        _dittoWatcher.Created += (_, _) => ScheduleSync(delayMs: 250);
+        _dittoWatcher.Changed += (_, _) => ScheduleDittoSyncIfChanged();
+        _dittoWatcher.Created += (_, _) => ScheduleDittoSyncIfChanged();
+    }
+
+    private void ScheduleDittoSyncIfChanged()
+    {
+        if (_disposed || _dittoProvider is null)
+        {
+            return;
+        }
+
+        _debounceTimer?.Dispose();
+        _debounceTimer = new System.Threading.Timer(_ =>
+        {
+            try
+            {
+                var currentState = _dittoProvider.GetMainStateSignature();
+                if (currentState == _lastDittoState && _hasCompletedInitialSync)
+                {
+                    return;
+                }
+
+                SyncNow();
+            }
+            catch
+            {
+                // Avoid crashing background timer thread on transient I/O errors.
+            }
+        }, null, 250, Timeout.Infinite);
     }
 
     private void ConfigureRootWatcher()
@@ -263,6 +337,7 @@ public sealed class ClipboardCoordinator : IDisposable
         {
             try
             {
+                _lastDittoState = _dittoProvider.GetMainStateSignature();
                 var dittoItems = _dittoProvider.QueryRecentItems(
                     new DittoQueryOptions(
                         MaxClips: neededFromDitto,

@@ -74,6 +74,41 @@ public static class ProjectionStatsCalculator
                 RealDiskBytes: realDiskBytes);
         }
 
+        var (fileCount, folderCount, imageCount, textCount) = CountByKind(activeItems);
+
+        return new ProjectionStats(
+            TotalItems: activeItems.Count,
+            FileCount: fileCount,
+            FolderCount: folderCount,
+            ImageCount: imageCount,
+            TextCount: textCount,
+            ApparentBytes: apparentBytes,
+            HardlinkSavedBytes: hardlinkSavedBytes,
+            RealDiskBytes: realDiskBytes);
+    }
+
+    /// <summary>
+    /// Updates item counts from active items in memory while preserving previous byte statistics (zero disk I/O).
+    /// </summary>
+    public static ProjectionStats WithItemCounts(
+        IReadOnlyList<VirtualClipboardItem> activeItems,
+        ProjectionStats previousStats)
+    {
+        var (fileCount, folderCount, imageCount, textCount) = CountByKind(activeItems);
+        return new ProjectionStats(
+            TotalItems: activeItems.Count,
+            FileCount: fileCount,
+            FolderCount: folderCount,
+            ImageCount: imageCount,
+            TextCount: textCount,
+            ApparentBytes: previousStats.ApparentBytes,
+            HardlinkSavedBytes: previousStats.HardlinkSavedBytes,
+            RealDiskBytes: previousStats.RealDiskBytes);
+    }
+
+    private static (int FileCount, int FolderCount, int ImageCount, int TextCount) CountByKind(
+        IReadOnlyList<VirtualClipboardItem> activeItems)
+    {
         int fileCount = 0, folderCount = 0, imageCount = 0, textCount = 0;
         foreach (VirtualClipboardItem item in activeItems)
         {
@@ -94,15 +129,7 @@ public static class ProjectionStatsCalculator
             }
         }
 
-        return new ProjectionStats(
-            TotalItems: activeItems.Count,
-            FileCount: fileCount,
-            FolderCount: folderCount,
-            ImageCount: imageCount,
-            TextCount: textCount,
-            ApparentBytes: apparentBytes,
-            HardlinkSavedBytes: hardlinkSavedBytes,
-            RealDiskBytes: realDiskBytes);
+        return (fileCount, folderCount, imageCount, textCount);
     }
 
     public static string FormatBytes(long bytes)

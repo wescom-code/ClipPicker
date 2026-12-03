@@ -96,12 +96,17 @@ public sealed class DittoDbProviderTests : IDisposable
         Assert.Single(first);
         Assert.Equal(1, provider.PngConversionCount);
         Assert.Equal(0, provider.PngCacheHitCount);
+        long bytesAfterFirstQuery = provider.BlobBytesReadCount;
+        Assert.True(bytesAfterFirstQuery > 0);
+        var stateBeforeInsert = provider.GetMainStateSignature();
 
-        // Second query reuses cached PNG without re-encoding.
+        // Second query reuses cached PNG without re-encoding or reading the BLOB from SQLite again.
         var second = provider.QueryRecentItems(new DittoQueryOptions(MaxClips: 10, IncludeFiles: false, IncludeFolders: false, IncludeImages: true));
         Assert.Single(second);
         Assert.Equal(1, provider.PngConversionCount);
         Assert.Equal(1, provider.PngCacheHitCount);
+        Assert.Equal(bytesAfterFirstQuery, provider.BlobBytesReadCount);
+        Assert.Equal(stateBeforeInsert, provider.GetMainStateSignature());
         Assert.Equal(first[0].BinaryPayload, second[0].BinaryPayload);
 
         // Insert a second CF_DIB clip; maxCachedPngs=1 should evict the older one.
@@ -110,6 +115,8 @@ public sealed class DittoDbProviderTests : IDisposable
             conn.Open();
             InsertClip(conn, 1700000400, "Screenshot 2", false, "CF_DIB", DibConverterTests.BuildTestDib32Bpp(3, 3));
         }
+
+        Assert.NotEqual(stateBeforeInsert, provider.GetMainStateSignature());
 
         var third = provider.QueryRecentItems(new DittoQueryOptions(MaxClips: 10, IncludeFiles: false, IncludeFolders: false, IncludeImages: true));
         Assert.Equal(2, third.Count);

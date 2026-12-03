@@ -373,6 +373,74 @@ public sealed class ProjectionEngineTests : IDisposable
         Assert.Equal("1.5 KB", ProjectionStatsCalculator.FormatBytes(1536));
     }
 
+    [Fact]
+    public void Sync_ReusesShiftedEntriesViaRename_WithoutRematerializing_AndPreservesHardlink()
+    {
+        string bigSource = CreateSourceFile("big_file.bin", new string('A', 4096));
+        string newSource = CreateSourceFile("new_file.txt", "hello");
+        byte[] pngBytes = [0x89, 0x50, 0x4E, 0x47, 1, 2, 3, 4];
+
+        var engine = new ProjectionEngine();
+        var options = new ProjectionOptions
+        {
+            RootPath = _projRoot,
+            LayoutMode = ProjectionLayoutMode.Flat,
+            FileMode = FileProjectionMode.SmartHardlinkOrShortcut
+        };
+
+        var initialItems = new List<VirtualClipboardItem>
+        {
+            new("f-1", ClipboardItemKind.File, ClipboardSource.LiveClipboard, DateTimeOffset.Now.AddMinutes(-1), "big_file.bin", bigSource, SizeBytes: 4096, BatchId: "b1"),
+            new("img-1", ClipboardItemKind.Image, ClipboardSource.Ditto, DateTimeOffset.Now.AddMinutes(-2), "shot.png", BinaryPayload: pngBytes, SizeBytes: pngBytes.Length, BatchId: "b2")
+        };
+
+        ProjectionResult first = engine.Sync(initialItems, options);
+        Assert.True(first.Changed);
+        Assert.Equal(2, engine.LastMaterializedCount);
+        Assert.Equal(0, engine.LastRenamedCount);
+
+        var shiftedItems = new List<VirtualClipboardItem>
+        {
+            new("f-0", ClipboardItemKind.File, ClipboardSource.LiveClipboard, DateTimeOffset.Now, "new_file.txt", newSource, SizeBytes: 5, BatchId: "b0"),
+            initialItems[0],
+            initialItems[1]
+        };
+
+        ProjectionResult second = engine.Sync(shiftedItems, options);
+        Assert.True(second.Changed);
+        Assert.Equal(1, engine.LastMaterializedCount);
+        Assert.Equal(2, engine.LastRenamedCount);
+
+        ProjectionStats stats = ProjectionStatsCalculator.Calculate(_projRoot, second.ProjectedItems);
+        Assert.Equal(3, stats.TotalItems);
+        Assert.Equal(4096 + 5, stats.HardlinkSavedBytes);
+        Assert.Equal(pngBytes.Length, stats.RealDiskBytes);
+    }
+
+    [Fact]
+    public void ProjectionStatsCalculator_WithItemCounts_UpdatesCountsAndPreservesBytes()
+    {
+        var previous = new ProjectionStats(1, 1, 0, 0, 0, ApparentBytes: 1000, HardlinkSavedBytes: 800, RealDiskBytes: 200);
+        var items = new List<VirtualClipboardItem>
+        {
+            new("f-1", ClipboardItemKind.File, ClipboardSource.LiveClipboard, DateTimeOffset.Now, "a.txt", "C:\\a.txt"),
+            new("d-1", ClipboardItemKind.Folder, ClipboardSource.LiveClipboard, DateTimeOffset.Now, "dir", "C:\\dir"),
+            new("i-1", ClipboardItemKind.Image, ClipboardSource.Ditto, DateTimeOffset.Now, "img.png", BinaryPayload: [1, 2]),
+            new("t-1", ClipboardItemKind.Text, ClipboardSource.Ditto, DateTimeOffset.Now, "txt.txt", BinaryPayload: [3, 4])
+        };
+
+        ProjectionStats updated = ProjectionStatsCalculator.WithItemCounts(items, previous);
+
+        Assert.Equal(4, updated.TotalItems);
+        Assert.Equal(1, updated.FileCount);
+        Assert.Equal(1, updated.FolderCount);
+        Assert.Equal(1, updated.ImageCount);
+        Assert.Equal(1, updated.TextCount);
+        Assert.Equal(1000, updated.ApparentBytes);
+        Assert.Equal(800, updated.HardlinkSavedBytes);
+        Assert.Equal(200, updated.RealDiskBytes);
+    }
+
     private string CreateSourceFile(string name, string content)
     {
         string path = Path.Combine(_sourceDir, name);

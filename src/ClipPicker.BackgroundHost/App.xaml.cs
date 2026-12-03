@@ -120,6 +120,7 @@ public partial class App : System.Windows.Application
     private void InitializeTrayIcon()
     {
         var menu = new ContextMenuStrip();
+        menu.Opening += (_, _) => RefreshTrayMenuStatus();
 
         _statusMenuItem = new ToolStripMenuItem(AppStrings.TrayStarting) { Enabled = false };
         menu.Items.Add(_statusMenuItem);
@@ -211,10 +212,28 @@ public partial class App : System.Windows.Application
         }
     }
 
+    private void RefreshTrayMenuStatus()
+    {
+        if (_coordinator is not null)
+        {
+            _lastSnapshot = _coordinator.RefreshDiskStatsIfNeeded();
+        }
+
+        if (_statusMenuItem is not null)
+        {
+            _statusMenuItem.Text = AppStrings.TrayStatusFormat(_lastSnapshot);
+        }
+    }
+
     private void OnSyncCompleted(DashboardSnapshot snapshot)
     {
         Dispatcher.BeginInvoke(() =>
         {
+            if (_settingsWindow is { IsVisible: true } && _coordinator is not null)
+            {
+                snapshot = _coordinator.RefreshDiskStatsIfNeeded();
+            }
+
             _lastSnapshot = snapshot;
 
             if (_statusMenuItem is not null)
@@ -295,14 +314,21 @@ public partial class App : System.Windows.Application
     {
         if (_settingsWindow is not null && _settingsWindow.IsVisible)
         {
+            if (_coordinator is not null)
+            {
+                _lastSnapshot = _coordinator.RefreshDiskStatsIfNeeded();
+                _settingsWindow.UpdateDashboard(_lastSnapshot);
+            }
+
             _settingsWindow.Activate();
             return;
         }
 
+        _lastSnapshot = _coordinator?.RefreshDiskStatsIfNeeded() ?? _lastSnapshot;
         _settingsWindow = new SettingsWindow(
             _settings,
             _coordinator?.ActiveDittoDbPath,
-            _coordinator?.GetDashboardSnapshot() ?? _lastSnapshot,
+            _lastSnapshot,
             _coordinator?.IgnoredStore ?? new IgnoredItemStore(),
             ApplyAndSaveSettings,
             () => _coordinator?.ClearCache(),

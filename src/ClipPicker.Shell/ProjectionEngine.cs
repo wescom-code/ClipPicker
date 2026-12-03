@@ -34,6 +34,9 @@ public sealed partial class ProjectionEngine
     private readonly object _syncLock = new();
     private readonly Dictionary<string, DateTimeOffset> _suppressedDeletes = new(StringComparer.OrdinalIgnoreCase);
 
+    public int LastMaterializedCount { get; private set; }
+    public int LastRenamedCount { get; private set; }
+
     public static string ComputeIgnoreKey(VirtualClipboardItem item)
     {
         if (item.Kind is ClipboardItemKind.File or ClipboardItemKind.Folder &&
@@ -468,19 +471,154 @@ public sealed partial class ProjectionEngine
         Dictionary<string, ManifestEntry> previousManifest)
     {
         bool changed = false;
-        var desiredMap = desired.ToDictionary(e => e.RelativePath, e => e, StringComparer.OrdinalIgnoreCase);
+        int materializedCount = 0;
+        int renamedCount = 0;
+
+        var exactMatchRels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var unmatchedDesired = new List<ProjectedEntry>();
+        var neededSignatureCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+
+        foreach (ProjectedEntry entry in desired)
+        {
+            string destPath = Path.Combine(options.RootPath, entry.RelativePath);
+            if (File.Exists(destPath) &&
+                previousManifest.TryGetValue(entry.RelativePath, out ManifestEntry? oldEntry) &&
+                string.Equals(oldEntry.Signature, entry.Signature, StringComparison.Ordinal))
+            {
+                exactMatchRels.Add(entry.RelativePath);
+            }
+            else
+            {
+                unmatchedDesired.Add(entry);
+                neededSignatureCounts[entry.Signature] = neededSignatureCounts.GetValueOrDefault(entry.Signature) + 1;
+            }
+        }
+
+        var reusableBySignature = new Dictionary<string, Queue<(string RelPath, string FullPath)>>(StringComparer.Ordinal);
 
         foreach (string existingFullPath in EnumerateProjectedFiles(options.RootPath))
         {
             string rel = Path.GetRelativePath(options.RootPath, existingFullPath);
-            if (!desiredMap.TryGetValue(rel, out ProjectedEntry? target) ||
-                !previousManifest.TryGetValue(rel, out ManifestEntry? oldEntry) ||
-                !string.Equals(oldEntry.Signature, target.Signature, StringComparison.Ordinal))
+            if (exactMatchRels.Contains(rel))
+            {
+                continue;
+            }
+
+            if (previousManifest.TryGetValue(rel, out ManifestEntry? oldEntry) &&
+                neededSignatureCounts.TryGetValue(oldEntry.Signature, out int remaining) &&
+                remaining > 0)
+            {
+                neededSignatureCounts[oldEntry.Signature] = remaining - 1;
+                if (!reusableBySignature.TryGetValue(oldEntry.Signature, out var queue))
+                {
+                    queue = new Queue<(string, string)>();
+                    reusableBySignature[oldEntry.Signature] = queue;
+                }
+
+                queue.Enqueue((rel, existingFullPath));
+            }
+            else
             {
                 MarkSuppressedDelete(rel);
                 SafeDeleteFile(existingFullPath);
                 changed = true;
             }
+        }
+
+        // Pair reusable existing files with desired entries that have a new RelativePath.
+        var movePlan = new List<(string OldRel, string OldFullPath, ProjectedEntry Entry, string DestPath)>();
+        var entriesToMaterialize = new List<ProjectedEntry>();
+
+        foreach (ProjectedEntry entry in unmatchedDesired)
+        {
+            string destPath = Path.Combine(options.RootPath, entry.RelativePath);
+            if (reusableBySignature.TryGetValue(entry.Signature, out var queue) && queue.Count > 0)
+            {
+                (string oldRel, string oldFull) = queue.Dequeue();
+                movePlan.Add((oldRel, oldFull, entry, destPath));
+            }
+            else
+            {
+                entriesToMaterialize.Add(entry);
+            }
+        }
+
+        // Execute renames in reverse order so shifting indices down (e.g. 00->01, 01->02) moves directly without temp staging.
+        var deferredToStage = new List<(string StagePath, ProjectedEntry Entry, string DestPath)>();
+        for (int i = movePlan.Count - 1; i >= 0; i--)
+        {
+            var (oldRel, oldFullPath, entry, destPath) = movePlan[i];
+            if (!File.Exists(oldFullPath))
+            {
+                entriesToMaterialize.Add(entry);
+                continue;
+            }
+
+            string? destDir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(destDir))
+            {
+                Directory.CreateDirectory(destDir);
+            }
+
+            if (!File.Exists(destPath))
+            {
+                if (TryMoveProjectedFile(oldRel, oldFullPath, destPath))
+                {
+                    renamedCount++;
+                    changed = true;
+                }
+                else
+                {
+                    entriesToMaterialize.Add(entry);
+                }
+            }
+            else
+            {
+                // Destination is occupied by another pending move (cycle/swap): stage to a temp path first.
+                string stagePath = Path.Combine(options.RootPath, $".clippicker_stage_{Guid.NewGuid():N}");
+                if (TryMoveProjectedFile(oldRel, oldFullPath, stagePath))
+                {
+                    deferredToStage.Add((stagePath, entry, destPath));
+                    changed = true;
+                }
+                else
+                {
+                    entriesToMaterialize.Add(entry);
+                }
+            }
+        }
+
+        foreach (var (stagePath, entry, destPath) in deferredToStage)
+        {
+            string? destDir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(destDir))
+            {
+                Directory.CreateDirectory(destDir);
+            }
+
+            if (TryMoveProjectedFile(Path.GetFileName(stagePath), stagePath, destPath))
+            {
+                renamedCount++;
+            }
+            else
+            {
+                SafeDeleteFile(stagePath);
+                entriesToMaterialize.Add(entry);
+            }
+        }
+
+        foreach (ProjectedEntry entry in entriesToMaterialize)
+        {
+            string destPath = Path.Combine(options.RootPath, entry.RelativePath);
+            string? destDir = Path.GetDirectoryName(destPath);
+            if (!string.IsNullOrEmpty(destDir))
+            {
+                Directory.CreateDirectory(destDir);
+            }
+
+            MaterializeEntry(entry, destPath);
+            materializedCount++;
+            changed = true;
         }
 
         foreach (string subfolder in CategorySubfolders)
@@ -493,27 +631,23 @@ public sealed partial class ProjectionEngine
             }
         }
 
-        foreach (ProjectedEntry entry in desired)
-        {
-            string destPath = Path.Combine(options.RootPath, entry.RelativePath);
-            if (File.Exists(destPath) &&
-                previousManifest.TryGetValue(entry.RelativePath, out ManifestEntry? oldEntry) &&
-                string.Equals(oldEntry.Signature, entry.Signature, StringComparison.Ordinal))
-            {
-                continue;
-            }
-
-            string? destDir = Path.GetDirectoryName(destPath);
-            if (!string.IsNullOrEmpty(destDir))
-            {
-                Directory.CreateDirectory(destDir);
-            }
-
-            MaterializeEntry(entry, destPath);
-            changed = true;
-        }
-
+        LastMaterializedCount = materializedCount;
+        LastRenamedCount = renamedCount;
         return changed;
+    }
+
+    private bool TryMoveProjectedFile(string oldRelPath, string sourcePath, string destPath)
+    {
+        try
+        {
+            MarkSuppressedDelete(oldRelPath);
+            File.Move(sourcePath, destPath, overwrite: false);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
     }
 
     private static void MaterializeEntry(ProjectedEntry entry, string destPath)

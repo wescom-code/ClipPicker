@@ -30,6 +30,7 @@ public sealed class DittoDbProvider
     public string DbPath => _dbPath;
     public int PngConversionCount { get; private set; }
     public int PngCacheHitCount { get; private set; }
+    public long BlobBytesReadCount { get; private set; }
     public int CachedPngCount => _pngCache.Count;
 
     public DittoDbProvider(
@@ -50,6 +51,42 @@ public sealed class DittoDbProvider
     }
 
     public void ClearCache() => _pngCache.Clear();
+
+    public (long MaxId, long ClipCount, long MaxDate) GetMainStateSignature()
+    {
+        if (!File.Exists(_dbPath))
+        {
+            return (0, 0, 0);
+        }
+
+        try
+        {
+            return ExecuteWithBusyRetry(() =>
+            {
+                var connString = new SqliteConnectionStringBuilder
+                {
+                    DataSource = _dbPath,
+                    Mode = SqliteOpenMode.ReadOnly
+                }.ToString();
+
+                using var connection = new SqliteConnection(connString);
+                connection.Open();
+                using var cmd = connection.CreateCommand();
+                cmd.CommandText = "SELECT COALESCE(MAX(lID), 0), COUNT(*), COALESCE(MAX(lDate), 0) FROM Main;";
+                using var reader = cmd.ExecuteReader();
+                if (reader.Read())
+                {
+                    return (reader.GetInt64(0), reader.GetInt64(1), reader.GetInt64(2));
+                }
+
+                return (0, 0, 0);
+            });
+        }
+        catch
+        {
+            return (0, 0, 0);
+        }
+    }
 
     public IReadOnlyList<VirtualClipboardItem> QueryRecentItems(
         DittoQueryOptions? options = null,
@@ -89,8 +126,8 @@ public sealed class DittoDbProvider
         string pinnedSelect = hasDontAutoDelete ? "m.lDontAutoDelete" : "0 AS lDontAutoDelete";
         string formatPlaceholders = string.Join(", ", requestedFormats.Select((_, i) => $"@fmt{i}"));
 
-        // Fetch the newest N distinct clip IDs that have at least one matching format, then load all matching rows for those clips.
-        string sql = $"""
+        // Phase 1: Fetch metadata & BLOB byte lengths only (avoids loading cached CF_DIB BLOBs from SQLite).
+        string metaSql = $"""
             WITH RecentClips AS (
                 SELECT DISTINCT m.lID, m.lDate, m.mText, {pinnedSelect}
                 FROM Main m
@@ -99,7 +136,7 @@ public sealed class DittoDbProvider
                 ORDER BY m.lDate DESC, m.lID DESC
                 LIMIT @limit OFFSET @offset
             )
-            SELECT rc.lID, rc.lDate, rc.mText, rc.lDontAutoDelete, d.strClipBoardFormat, d.ooData
+            SELECT rc.lID, rc.lDate, rc.mText, rc.lDontAutoDelete, d.rowid, d.strClipBoardFormat, COALESCE(LENGTH(d.ooData), 0)
             FROM RecentClips rc
             INNER JOIN Data d ON d.lParentID = rc.lID
             WHERE d.strClipBoardFormat IN ({formatPlaceholders})
@@ -118,16 +155,22 @@ public sealed class DittoDbProvider
                 ? targetCount
                 : Math.Clamp((targetCount - items.Count) * 2, 20, 100);
 
-            var (clips, clipOrder) = ReadPage(connection, sql, requestedFormats, pageSize, offset);
+            var (clips, clipOrder) = ReadPageMetadata(connection, metaSql, requestedFormats, pageSize, offset);
             if (clipOrder.Count == 0)
             {
                 break;
             }
 
+            List<long> neededRowIds = CollectNeededBlobRowIds(clips, clipOrder, options);
+            if (neededRowIds.Count > 0)
+            {
+                LoadBlobsForRowIds(connection, clips, neededRowIds);
+            }
+
             foreach (long clipId in clipOrder)
             {
                 clipBuffer.Clear();
-                ExtractItemsFromClip(clips[clipId], options, clipBuffer);
+                ExtractItemsFromClip(connection, clips[clipId], options, clipBuffer);
                 foreach (VirtualClipboardItem candidate in clipBuffer)
                 {
                     if (acceptItem is null || acceptItem(candidate))
@@ -153,7 +196,7 @@ public sealed class DittoDbProvider
         return items;
     }
 
-    private static (Dictionary<long, ClipGroup> Clips, List<long> ClipOrder) ReadPage(
+    private static (Dictionary<long, ClipGroup> Clips, List<long> ClipOrder) ReadPageMetadata(
         SqliteConnection connection,
         string sql,
         List<string> requestedFormats,
@@ -179,8 +222,9 @@ public sealed class DittoDbProvider
             long unixSeconds = reader.IsDBNull(1) ? 0 : reader.GetInt64(1);
             string summaryText = reader.IsDBNull(2) ? string.Empty : reader.GetString(2);
             bool isPinned = !reader.IsDBNull(3) && reader.GetInt64(3) != 0;
-            string format = reader.IsDBNull(4) ? string.Empty : reader.GetString(4);
-            byte[] payload = reader.IsDBNull(5) ? Array.Empty<byte>() : (byte[])reader["ooData"];
+            long dataRowId = reader.GetInt64(4);
+            string format = reader.IsDBNull(5) ? string.Empty : reader.GetString(5);
+            int dataLen = reader.IsDBNull(6) ? 0 : (int)Math.Min(int.MaxValue, reader.GetInt64(6));
 
             if (!clips.TryGetValue(clipId, out ClipGroup? group))
             {
@@ -192,16 +236,147 @@ public sealed class DittoDbProvider
                 clipOrder.Add(clipId);
             }
 
-            group.Formats[format] = payload;
+            group.FormatMeta[format] = (dataRowId, dataLen);
         }
 
         return (clips, clipOrder);
     }
 
-    private void ExtractItemsFromClip(ClipGroup group, DittoQueryOptions options, List<VirtualClipboardItem> output)
+    private List<long> CollectNeededBlobRowIds(
+        Dictionary<long, ClipGroup> clips,
+        List<long> clipOrder,
+        DittoQueryOptions options)
+    {
+        var needed = new List<long>();
+        foreach (long clipId in clipOrder)
+        {
+            ClipGroup group = clips[clipId];
+
+            if ((options.IncludeFiles || options.IncludeFolders) &&
+                group.FormatMeta.TryGetValue("CF_HDROP", out var hdropMeta) &&
+                hdropMeta.Length > 0)
+            {
+                needed.Add(hdropMeta.RowId);
+                continue;
+            }
+
+            if (options.IncludeImages)
+            {
+                if (group.FormatMeta.TryGetValue("PNG", out var pngMeta) && pngMeta.Length > 0)
+                {
+                    var key = new DibCacheKey(group.ClipId, group.UnixSeconds, "PNG", pngMeta.Length);
+                    if (!_pngCache.Contains(key))
+                    {
+                        needed.Add(pngMeta.RowId);
+                    }
+
+                    continue;
+                }
+
+                bool queuedDib = false;
+                foreach (string fmt in new[] { "CF_DIBV5", "CF_DIB" })
+                {
+                    if (group.FormatMeta.TryGetValue(fmt, out var dibMeta) && dibMeta.Length >= 40)
+                    {
+                        var key = new DibCacheKey(group.ClipId, group.UnixSeconds, fmt, dibMeta.Length);
+                        if (!_pngCache.Contains(key))
+                        {
+                            needed.Add(dibMeta.RowId);
+                        }
+
+                        queuedDib = true;
+                        break;
+                    }
+                }
+
+                if (queuedDib)
+                {
+                    continue;
+                }
+            }
+
+            if (options.IncludeText &&
+                group.FormatMeta.TryGetValue("CF_UNICODETEXT", out var txtMeta) &&
+                txtMeta.Length > 0)
+            {
+                needed.Add(txtMeta.RowId);
+            }
+        }
+
+        return needed;
+    }
+
+    private void LoadBlobsForRowIds(SqliteConnection connection, Dictionary<long, ClipGroup> clips, List<long> rowIds)
+    {
+        var rowToGroup = new Dictionary<long, (ClipGroup Group, string Format)>(rowIds.Count);
+        foreach (ClipGroup group in clips.Values)
+        {
+            foreach (var kv in group.FormatMeta)
+            {
+                rowToGroup[kv.Value.RowId] = (group, kv.Key);
+            }
+        }
+
+        const int batchSize = 100;
+        for (int start = 0; start < rowIds.Count; start += batchSize)
+        {
+            int count = Math.Min(batchSize, rowIds.Count - start);
+            string placeholders = string.Join(", ", Enumerable.Range(0, count).Select(i => $"@id{i}"));
+
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = $"SELECT rowid, ooData FROM Data WHERE rowid IN ({placeholders});";
+            for (int i = 0; i < count; i++)
+            {
+                cmd.Parameters.AddWithValue($"@id{i}", rowIds[start + i]);
+            }
+
+            using var reader = cmd.ExecuteReader();
+            while (reader.Read())
+            {
+                long rowId = reader.GetInt64(0);
+                byte[] payload = reader.IsDBNull(1) ? Array.Empty<byte>() : (byte[])reader[1];
+                BlobBytesReadCount += payload.Length;
+
+                if (rowToGroup.TryGetValue(rowId, out var target))
+                {
+                    target.Group.Formats[target.Format] = payload;
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Ensures a BLOB format recorded during phase 1 is materialized (e.g. if evicted mid-page or needed for fallback).
+    /// </summary>
+    private bool TryGetOrLoadFormatBlob(SqliteConnection connection, ClipGroup group, string format, out byte[] payload)
+    {
+        if (group.Formats.TryGetValue(format, out byte[]? existing))
+        {
+            payload = existing;
+            return true;
+        }
+
+        if (!group.FormatMeta.TryGetValue(format, out var meta) || meta.Length <= 0)
+        {
+            payload = Array.Empty<byte>();
+            return false;
+        }
+
+        LoadBlobsForRowIds(connection, new Dictionary<long, ClipGroup> { [group.ClipId] = group }, new List<long> { meta.RowId });
+        if (group.Formats.TryGetValue(format, out byte[]? loaded))
+        {
+            payload = loaded;
+            return true;
+        }
+
+        payload = Array.Empty<byte>();
+        return false;
+    }
+
+    private void ExtractItemsFromClip(SqliteConnection connection, ClipGroup group, DittoQueryOptions options, List<VirtualClipboardItem> output)
     {
         if ((options.IncludeFiles || options.IncludeFolders) &&
-            group.Formats.TryGetValue("CF_HDROP", out byte[]? hdropBytes) &&
+            TryGetOrLoadFormatBlob(connection, group, "CF_HDROP", out byte[] hdropBytes) &&
             hdropBytes.Length > 0)
         {
             IReadOnlyList<string> paths = HdropParser.Parse(hdropBytes);
@@ -270,7 +445,7 @@ public sealed class DittoDbProvider
 
         if (options.IncludeImages)
         {
-            byte[]? pngBytes = TryExtractPng(group);
+            byte[]? pngBytes = TryExtractPng(connection, group);
             if (pngBytes is not null)
             {
                 output.Add(new VirtualClipboardItem(
@@ -286,7 +461,7 @@ public sealed class DittoDbProvider
             }
         }
 
-        if (options.IncludeText && group.Formats.TryGetValue("CF_UNICODETEXT", out byte[]? textBytes) && textBytes.Length > 0)
+        if (options.IncludeText && TryGetOrLoadFormatBlob(connection, group, "CF_UNICODETEXT", out byte[] textBytes) && textBytes.Length > 0)
         {
             string text = Encoding.Unicode.GetString(textBytes).TrimEnd('\0');
             if (!string.IsNullOrWhiteSpace(text))
@@ -305,24 +480,40 @@ public sealed class DittoDbProvider
         }
     }
 
-    private byte[]? TryExtractPng(ClipGroup group)
+    private byte[]? TryExtractPng(SqliteConnection connection, ClipGroup group)
     {
-        if (group.Formats.TryGetValue("PNG", out byte[]? pngData) && DibConverter.IsPng(pngData))
+        if (group.FormatMeta.TryGetValue("PNG", out var pngMeta) && pngMeta.Length > 0)
         {
-            return pngData;
+            var pngKey = new DibCacheKey(group.ClipId, group.UnixSeconds, "PNG", pngMeta.Length);
+            if (_pngCache.TryGet(pngKey, out byte[]? cachedDirectPng))
+            {
+                PngCacheHitCount++;
+                return cachedDirectPng;
+            }
+
+            if (TryGetOrLoadFormatBlob(connection, group, "PNG", out byte[] pngData) && DibConverter.IsPng(pngData))
+            {
+                _pngCache.Set(pngKey, pngData);
+                return pngData;
+            }
         }
 
         foreach (string format in new[] { "CF_DIBV5", "CF_DIB" })
         {
-            if (group.Formats.TryGetValue(format, out byte[]? dibData) && dibData.Length >= 40)
+            if (!group.FormatMeta.TryGetValue(format, out var meta) || meta.Length < 40)
             {
-                var cacheKey = new DibCacheKey(group.ClipId, group.UnixSeconds, format, dibData.Length);
-                if (_pngCache.TryGet(cacheKey, out byte[]? cachedPng))
-                {
-                    PngCacheHitCount++;
-                    return cachedPng;
-                }
+                continue;
+            }
 
+            var cacheKey = new DibCacheKey(group.ClipId, group.UnixSeconds, format, meta.Length);
+            if (_pngCache.TryGet(cacheKey, out byte[]? cachedPng))
+            {
+                PngCacheHitCount++;
+                return cachedPng;
+            }
+
+            if (TryGetOrLoadFormatBlob(connection, group, format, out byte[] dibData) && dibData.Length >= 40)
+            {
                 try
                 {
                     byte[] converted = DibConverter.DibToPngBytes(dibData);
@@ -402,6 +593,7 @@ public sealed class DittoDbProvider
         public DateTimeOffset Timestamp { get; } = timestamp;
         public string SummaryText { get; } = summaryText;
         public bool IsPinned { get; } = isPinned;
+        public Dictionary<string, (long RowId, int Length)> FormatMeta { get; } = new(StringComparer.OrdinalIgnoreCase);
         public Dictionary<string, byte[]> Formats { get; } = new(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -421,6 +613,14 @@ public sealed class DittoDbProvider
                 {
                     return _map.Count;
                 }
+            }
+        }
+
+        public bool Contains(DibCacheKey key)
+        {
+            lock (_lock)
+            {
+                return _map.ContainsKey(key);
             }
         }
 

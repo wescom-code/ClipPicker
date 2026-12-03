@@ -70,11 +70,14 @@ public static class AppStrings
 
     public static string TrayTooltip(DashboardSnapshot snapshot)
     {
-        string size = ProjectionStatsCalculator.FormatBytes(snapshot.Stats.RealDiskBytes);
         int count = snapshot.Stats.TotalItems;
         string raw = IsEnglish
-            ? $"ClipPicker ({count} {(count == 1 ? "item" : "items")} · {size})"
-            : $"ClipPicker ({count} 筆 · {size})";
+            ? (snapshot.IsPaused
+                ? $"ClipPicker (Paused · {count} {(count == 1 ? "item" : "items")})"
+                : $"ClipPicker ({count} {(count == 1 ? "item" : "items")})")
+            : (snapshot.IsPaused
+                ? $"ClipPicker (已暫停 · {count} 筆)"
+                : $"ClipPicker ({count} 筆)");
         return raw.Length <= 63 ? raw : raw[..63];
     }
 
